@@ -34,7 +34,7 @@ mkdir -p "$WORK_DIR" "$OUT_DIR"
 
 if command -v apk >/dev/null 2>&1; then
 	apk add --no-cache \
-		build-base cmake curl tar patch perl \
+		build-base cmake curl tar patch perl linux-headers \
 		openssl openssl-dev openssl-libs-static \
 		sqlite-dev sqlite-static binutils file
 fi
