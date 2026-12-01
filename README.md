@@ -219,7 +219,7 @@ curl --fail https://desk.example.com:9099/stats
 ### 3. 检查防火墙规则与端口监听
 
 ```sh
-ss -tulnp | grep -E ':(9099|3478)\b'
+netstat -tulnp | grep -E ':(9099|3478)\b'
 nft list ruleset | grep -i -C 2 -E 'crossdesk|9099|3478'
 ```
 
