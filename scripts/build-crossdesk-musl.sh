@@ -36,7 +36,7 @@ if command -v apk >/dev/null 2>&1; then
 	apk add --no-cache \
 		build-base cmake curl tar patch perl linux-headers \
 		openssl openssl-dev openssl-libs-static \
-		sqlite-dev sqlite-static binutils file
+		sqlite-dev sqlite-static binutils file patchelf
 fi
 
 echo "==> Checking OpenSSL CLI & Argon2id KDF support..."
@@ -164,6 +164,12 @@ $CXX $OBJS \
 	-Wl,-Bdynamic -pthread -static-libstdc++ -static-libgcc \
 	-o "${OUT_DIR}/crossdesk_server"
 
+# OpenWrt's musl package provides libc.so (and /lib/ld-musl-aarch64.so.1 -> libc.so),
+# whereas Alpine links DT_NEEDED as libc.musl-aarch64.so.1. Align SONAME for OpenWrt SDK.
+if readelf -d "${OUT_DIR}/crossdesk_server" | grep -q 'libc\.musl-aarch64\.so\.1'; then
+	patchelf --replace-needed libc.musl-aarch64.so.1 libc.so "${OUT_DIR}/crossdesk_server"
+fi
+
 chmod 0755 "${OUT_DIR}/crossdesk_server"
 
 rm -rf "${OUT_DIR}/admin"
@@ -191,7 +197,7 @@ readelf -d "${OUT_DIR}/crossdesk_server"
 NEEDED="$(readelf -d "${OUT_DIR}/crossdesk_server" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')"
 for lib in $NEEDED; do
 	case "$lib" in
-		libc.musl-aarch64.so.1|libc.so) ;;
+		libc.so) ;;
 		*)
 			echo "ERROR: Disallowed dynamic dependency: ${lib}" >&2
 			exit 1
