@@ -175,7 +175,7 @@ jobs:
           make defconfig
           grep -q '^CONFIG_PACKAGE_crossdesk-server=m$' .config
           make -j"$(nproc)" V=s package/crossdesk-server/compile \
-            PKG_VERSION="${PKG_VER}" \
+            CROSSDESK_PKG_VERSION="${PKG_VER}" \
             CROSSDESK_PREBUILT_BIN="$PWD/../prebuilt/crossdesk_server"
 
       - name: Collect ${{ matrix.format }} package
