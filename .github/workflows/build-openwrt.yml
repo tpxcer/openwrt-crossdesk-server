@@ -84,20 +84,24 @@ jobs:
     name: Build aarch64 musl binary
     needs: lint
     runs-on: ubuntu-24.04-arm
-    container:
-      image: alpine:3.21
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Compile crossdesk_server (aarch64 musl, static deps)
+      - name: Compile crossdesk_server in Alpine aarch64 container
         env:
           UPSTREAM_TAG: ${{ needs.lint.outputs.upstream_tag }}
         run: |
           chmod +x scripts/build-crossdesk-musl.sh
-          OUT_DIR="$PWD/dist/aarch64-musl" ./scripts/build-crossdesk-musl.sh
+          docker run --rm \
+            -v "$PWD:/work" \
+            -w /work \
+            -e UPSTREAM_TAG="$UPSTREAM_TAG" \
+            -e OUT_DIR=/work/dist/aarch64-musl \
+            alpine:3.21 \
+            /bin/sh /work/scripts/build-crossdesk-musl.sh
 
       - name: Upload compiled binary and admin web assets
         uses: actions/upload-artifact@v4
