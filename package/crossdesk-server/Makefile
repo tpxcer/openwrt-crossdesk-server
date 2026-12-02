@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=crossdesk-server
 PKG_VERSION:=$(if $(CROSSDESK_PKG_VERSION),$(CROSSDESK_PKG_VERSION),1.1.42)
-PKG_RELEASE:=1
+PKG_RELEASE:=$(if $(CROSSDESK_PKG_RELEASE),$(CROSSDESK_PKG_RELEASE),2)
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/kunkundi/crossdesk-server/tar.gz/v$(PKG_VERSION)?
@@ -30,7 +30,7 @@ define Package/crossdesk-server
   CATEGORY:=Network
   TITLE:=CrossDesk signaling server and coturn integration
   URL:=https://github.com/kunkundi/crossdesk-server
-  DEPENDS:=@(aarch64) +ca-bundle +openssl-util +curl +jsonfilter
+  DEPENDS:=@(aarch64||x86_64) +ca-bundle +openssl-util +curl +jsonfilter
 endef
 
 define Package/crossdesk-server/description
@@ -130,6 +130,21 @@ define Package/crossdesk-server/prerm
 if [ -z "$${IPKG_INSTROOT}" ]; then
 	/etc/init.d/crossdesk stop >/dev/null 2>&1 || true
 	/etc/init.d/crossdesk disable >/dev/null 2>&1 || true
+	if [ -f /etc/crontabs/root ] && grep -q -F '# openwrt-crossdesk-server' /etc/crontabs/root 2>/dev/null; then
+		old_umask="$$(umask)"
+		umask 077
+		tmp_cron="/etc/crontabs/root.tmp.$$$$"
+		rc=0
+		grep -v -F '# openwrt-crossdesk-server' /etc/crontabs/root > "$$tmp_cron" 2>/dev/null || rc=$$?
+		if [ "$$rc" -le 1 ]; then
+			chmod 0600 "$$tmp_cron" 2>/dev/null || true
+			mv -f "$$tmp_cron" /etc/crontabs/root
+			/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+		else
+			rm -f "$$tmp_cron"
+		fi
+		umask "$$old_umask"
+	fi
 fi
 exit 0
 endef

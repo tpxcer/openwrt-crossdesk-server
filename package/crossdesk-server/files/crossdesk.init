@@ -15,6 +15,8 @@ RUN_DIR="/var/run/crossdesk"
 STATE_IP_FILE="${RUN_DIR}/external_ip"
 COTURN_CERT_DIR="${RUN_DIR}/coturn-certs"
 COTURN_CONF="${RUN_DIR}/turnserver.conf"
+CRON_FILE="/etc/crontabs/root"
+CRON_TAG="# openwrt-crossdesk-server"
 
 TURNSERVER_HELP_CACHE=""
 RESOLVED_CERT=""
@@ -105,10 +107,10 @@ resolve_run_identity() {
 verify_cert_pair() {
 	cert_file="$1"
 	key_file="$2"
-	[ -s "$cert_file" ] && [ -s "$key_file" ] || return 1
+	[ -f "$cert_file" ] && [ -s "$cert_file" ] && [ -f "$key_file" ] && [ -s "$key_file" ] || return 1
 	if command -v openssl >/dev/null 2>&1; then
-		cert_pub="$(openssl x509 -in "$cert_file" -noout -pubkey 2>/dev/null | openssl sha256 2>/dev/null || true)"
-		key_pub="$(openssl pkey -in "$key_file" -pubout 2>/dev/null | openssl sha256 2>/dev/null || true)"
+		cert_pub="$(openssl x509 -in "$cert_file" -noout -pubkey 2>/dev/null)" || return 1
+		key_pub="$(openssl pkey -in "$key_file" -pubout 2>/dev/null)" || return 1
 		[ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ] || return 1
 	fi
 	return 0
@@ -236,11 +238,7 @@ write_coturn_conf() {
 		fi
 
 		if [ "$deny_private_peers" -eq 1 ]; then
-			if turnserver_supports "--no-loopback-peers"; then
-				printf 'no-loopback-peers\n'
-			fi
 			cat <<'EOF'
-no-loopback-peers
 denied-peer-ip=0.0.0.0-0.255.255.255
 denied-peer-ip=10.0.0.0-10.255.255.255
 denied-peer-ip=100.64.0.0-100.127.255.255
@@ -333,6 +331,91 @@ append_coturn_firewall() {
 	procd_close_data
 }
 
+sync_cron_jobs() {
+	want_enable="${1:-0}"
+	ip_interval="${2:-5}"
+	cert_reload="${3:-1}"
+	cron_dir="$(dirname "$CRON_FILE")"
+	tmp_cron="${CRON_FILE}.tmp.$$"
+
+	mkdir -p "$cron_dir" 2>/dev/null || return 0
+
+	old_umask="$(umask)"
+	umask 077
+	if [ -f "$CRON_FILE" ]; then
+		if ! awk -v tag="$CRON_TAG" -v sync_cmd="$IP_SYNC_SCRIPT" '
+			index($0, tag) > 0 && $0 !~ /^[[:space:]]*#/ { next }
+			$0 ~ "^\\*/[0-9]+[[:space:]]+\\*[[:space:]]+\\*[[:space:]]+\\*[[:space:]]+\\*[[:space:]]+" && index($0, sync_cmd " --sync") > 0 { next }
+			$0 ~ "^20[[:space:]]+3[[:space:]]+\\*[[:space:]]+\\*[[:space:]]+\\*[[:space:]]+/etc/init\\.d/crossdesk[[:space:]]+reload_certs([[:space:]]|$)" { next }
+			{ print }
+		' "$CRON_FILE" > "$tmp_cron"; then
+			rm -f "$tmp_cron"
+			umask "$old_umask"
+			log_err "Failed to read ${CRON_FILE}; skipping cron update"
+			return 1
+		fi
+	else
+		: > "$tmp_cron"
+	fi
+
+	if [ "$want_enable" -eq 1 ]; then
+		case "$ip_interval" in
+			''|*[!0-9]*) ip_interval=5 ;;
+			*)
+				ip_interval="$(printf '%s' "$ip_interval" | sed 's/^0*\([0-9]\)/\1/')"
+				[ -n "$ip_interval" ] || ip_interval=0
+				;;
+		esac
+		if [ "$ip_interval" -gt 0 ]; then
+			# Normalize to clean divisors of 60m or 24h so cron execution matches the configured period.
+			case "$ip_interval" in
+				1|2|3|4|5|6|10|12|15|20|30)
+					printf '*/%s * * * * %s --sync >/dev/null 2>&1 %s\n' \
+						"$ip_interval" "$IP_SYNC_SCRIPT" "$CRON_TAG" >> "$tmp_cron"
+					;;
+				60)
+					printf '0 * * * * %s --sync >/dev/null 2>&1 %s\n' \
+						"$IP_SYNC_SCRIPT" "$CRON_TAG" >> "$tmp_cron"
+					;;
+				120|180|240|360|480|720)
+					hours=$((ip_interval / 60))
+					printf '0 */%s * * * %s --sync >/dev/null 2>&1 %s\n' \
+						"$hours" "$IP_SYNC_SCRIPT" "$CRON_TAG" >> "$tmp_cron"
+					;;
+				1440)
+					printf '0 0 * * * %s --sync >/dev/null 2>&1 %s\n' \
+						"$IP_SYNC_SCRIPT" "$CRON_TAG" >> "$tmp_cron"
+					;;
+				*)
+					if [ "$ip_interval" -lt 60 ]; then
+						printf '*/5 * * * * %s --sync >/dev/null 2>&1 %s\n' \
+							"$IP_SYNC_SCRIPT" "$CRON_TAG" >> "$tmp_cron"
+					else
+						printf '0 * * * * %s --sync >/dev/null 2>&1 %s\n' \
+							"$IP_SYNC_SCRIPT" "$CRON_TAG" >> "$tmp_cron"
+					fi
+					;;
+			esac
+		fi
+		if [ "${cert_reload:-0}" -eq 1 ]; then
+			printf '20 3 * * * /etc/init.d/crossdesk reload_certs >/dev/null 2>&1 %s\n' \
+				"$CRON_TAG" >> "$tmp_cron"
+		fi
+	fi
+
+	if [ ! -f "$CRON_FILE" ] || ! cmp -s "$tmp_cron" "$CRON_FILE"; then
+		chmod 0600 "$tmp_cron" 2>/dev/null || true
+		mv -f "$tmp_cron" "$CRON_FILE"
+		if [ -x /etc/init.d/cron ]; then
+			/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+		fi
+		log_info "Updated CrossDesk managed cron entries in ${CRON_FILE}"
+	else
+		rm -f "$tmp_cron"
+	fi
+	umask "$old_umask"
+}
+
 start_service() {
 	config_load crossdesk
 
@@ -345,9 +428,19 @@ start_service() {
 	local auth_source_per_minute auth_timeout_seconds announcement_interval_ms
 	local log_retention_days offline_retention_days retention_interval_seconds
 	local ice_servers firewall_enable firewall_zone
+	local cron_ip_sync_interval cron_cert_reload
 
 	config_get_bool enabled main enabled 0
-	[ "$enabled" -eq 1 ] || return 0
+	if [ "$enabled" -ne 1 ]; then
+		sync_cron_jobs 0
+		return 0
+	fi
+
+	config_get cron_ip_sync_interval main cron_ip_sync_interval "5"
+	config_get_bool cron_cert_reload main cron_cert_reload 1
+	if [ -z "${CROSSDESK_SKIP_CRON_SYNC:-}" ]; then
+		sync_cron_jobs 1 "$cron_ip_sync_interval" "$cron_cert_reload"
+	fi
 
 	config_get data_dir main data_dir "/opt/crossdesk"
 	config_get log_dir main log_dir "${data_dir}/log"
@@ -558,6 +651,10 @@ service_triggers() {
 	procd_add_reload_trigger "crossdesk"
 }
 
+stop_service() {
+	sync_cron_jobs 0
+}
+
 reload_service() {
 	log_info "Reloading CrossDesk procd service configuration"
 	rc_procd start_service "$@"
@@ -575,11 +672,20 @@ reload_coturn() {
 		CROSSDESK_SYNCED_EXTERNAL_IP="$1"
 		export CROSSDESK_SYNCED_EXTERNAL_IP
 	fi
+	CROSSDESK_SKIP_CRON_SYNC=1
+	export CROSSDESK_SKIP_CRON_SYNC
 	log_info "Refreshing procd instances for external IP update"
 	rc_procd start_service
 }
 
 reload_certs() {
+	if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+		svc_json="$(ubus call service list '{"name":"crossdesk"}' 2>/dev/null || true)"
+		turn_r="$(printf '%s' "$svc_json" | jsonfilter -e '@.crossdesk.instances.coturn.running' 2>/dev/null || true)"
+		if [ "$turn_r" != "true" ]; then
+			return 0
+		fi
+	fi
 	config_load crossdesk
 	local enabled data_dir cert_mode tls_cert tls_key proc_user proc_group
 	config_get_bool enabled main enabled 0

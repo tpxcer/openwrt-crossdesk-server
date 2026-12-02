@@ -1,13 +1,33 @@
 #!/bin/sh
 set -eu
 
-# Compile crossdesk_server on Alpine Linux (musl) for aarch64 with static libs
+# Compile crossdesk_server on Alpine Linux (musl) for aarch64 or x86_64 with static libs
 # so it runs across OpenWrt 23.05 / 24.10 / 25.12 with only musl libc.
+
+RAW_ARCH="${TARGET_ARCH:-$(uname -m)}"
+case "$RAW_ARCH" in
+	aarch64|arm64)
+		TARGET_ARCH="aarch64"
+		EXPECTED_FILE_GLOB="*ELF 64-bit LSB*ARM aarch64*"
+		EXPECTED_INTERP="/lib/ld-musl-aarch64.so.1"
+		ALPINE_LIBC_SONAME="libc.musl-aarch64.so.1"
+		;;
+	x86_64|amd64)
+		TARGET_ARCH="x86_64"
+		EXPECTED_FILE_GLOB="*ELF 64-bit LSB*x86-64*"
+		EXPECTED_INTERP="/lib/ld-musl-x86_64.so.1"
+		ALPINE_LIBC_SONAME="libc.musl-x86_64.so.1"
+		;;
+	*)
+		echo "ERROR: Unsupported TARGET_ARCH '${RAW_ARCH}' (supported: aarch64, x86_64)" >&2
+		exit 1
+		;;
+esac
 
 UPSTREAM_TAG="${UPSTREAM_TAG:-v1.1.42}"
 PATCH_DIR="${PATCH_DIR:-$(cd "$(dirname "$0")/.." && pwd)/package/crossdesk-server/patches}"
-OUT_DIR="${OUT_DIR:-$(cd "$(dirname "$0")/.." && pwd)/dist/aarch64-musl}"
-WORK_DIR="${WORK_DIR:-/tmp/crossdesk-musl-build}"
+OUT_DIR="${OUT_DIR:-$(cd "$(dirname "$0")/.." && pwd)/dist/${TARGET_ARCH}-musl}"
+WORK_DIR="${WORK_DIR:-/tmp/crossdesk-musl-build-${TARGET_ARCH}}"
 
 ASIO_TAG="asio-1-32-0"
 ASIO_SHA256="f1b94b80eeb00bb63a3c8cef5047d4e409df4d8a3fe502305976965827d95672"
@@ -164,10 +184,10 @@ $CXX $OBJS \
 	-Wl,-Bdynamic -pthread -static-libstdc++ -static-libgcc \
 	-o "${OUT_DIR}/crossdesk_server"
 
-# OpenWrt's musl package provides libc.so (and /lib/ld-musl-aarch64.so.1 -> libc.so),
-# whereas Alpine links DT_NEEDED as libc.musl-aarch64.so.1. Align SONAME for OpenWrt SDK.
-if readelf -d "${OUT_DIR}/crossdesk_server" | grep -q 'libc\.musl-aarch64\.so\.1'; then
-	patchelf --replace-needed libc.musl-aarch64.so.1 libc.so "${OUT_DIR}/crossdesk_server"
+# OpenWrt's musl package provides libc.so (and /lib/ld-musl-<arch>.so.1 -> libc.so),
+# whereas Alpine links DT_NEEDED as libc.musl-<arch>.so.1. Align SONAME for OpenWrt SDK.
+if readelf -d "${OUT_DIR}/crossdesk_server" | grep -qF "${ALPINE_LIBC_SONAME}"; then
+	patchelf --replace-needed "${ALPINE_LIBC_SONAME}" libc.so "${OUT_DIR}/crossdesk_server"
 fi
 
 chmod 0755 "${OUT_DIR}/crossdesk_server"
@@ -178,18 +198,19 @@ cp -R "${SRC_DIR}/src/admin/web" "${OUT_DIR}/admin"
 echo "==> Verifying binary ELF architecture, interpreter, and DT_NEEDED allowlist..."
 FILE_OUT="$(file "${OUT_DIR}/crossdesk_server")"
 echo "$FILE_OUT"
+# shellcheck disable=SC2254
 case "$FILE_OUT" in
-	*"ELF 64-bit LSB"*"ARM aarch64"*) ;;
+	$EXPECTED_FILE_GLOB) ;;
 	*)
-		echo "ERROR: Unexpected binary format: ${FILE_OUT}" >&2
+		echo "ERROR: Unexpected binary format for ${TARGET_ARCH}: ${FILE_OUT}" >&2
 		exit 1
 		;;
 esac
 
 INTERP="$(readelf -l "${OUT_DIR}/crossdesk_server" | sed -n 's/.*Requesting program interpreter: \(.*\)]/\1/p')"
 echo "ELF interpreter: ${INTERP}"
-if [ "$INTERP" != "/lib/ld-musl-aarch64.so.1" ]; then
-	echo "ERROR: Unexpected ELF interpreter '${INTERP}' (expected /lib/ld-musl-aarch64.so.1)" >&2
+if [ "$INTERP" != "$EXPECTED_INTERP" ]; then
+	echo "ERROR: Unexpected ELF interpreter '${INTERP}' (expected ${EXPECTED_INTERP})" >&2
 	exit 1
 fi
 

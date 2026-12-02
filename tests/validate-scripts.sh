@@ -13,6 +13,7 @@ if [ "${1:-}" = "--offline" ]; then
 fi
 
 OPENWRT_SCRIPTS="
+install.sh
 package/crossdesk-server/files/crossdesk.init
 package/crossdesk-server/files/crossdesk.hotplug
 package/crossdesk-server/files/crossdesk-ip-sync.sh

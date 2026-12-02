@@ -116,10 +116,12 @@ resolve_http_ip() {
 		return 0
 	fi
 	raw="$(curl -4 -fsSL --max-time 8 "$probe_url" 2>/dev/null || true)"
-	cand="$(printf '%s' "$raw" | tr -d ' \t\r\n')"
-	if is_public_ipv4 "$cand"; then
-		printf '%s' "$cand"
-	fi
+	for cand in $(printf '%s\n' "$raw" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 5); do
+		if is_public_ipv4 "$cand"; then
+			printf '%s' "$cand"
+			return 0
+		fi
+	done
 }
 
 resolve_external_ip() {

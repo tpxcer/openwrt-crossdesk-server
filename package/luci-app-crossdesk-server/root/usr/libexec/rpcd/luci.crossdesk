@@ -4,12 +4,27 @@
 
 STATE_IP_FILE="/var/run/crossdesk/external_ip"
 IP_SYNC_SCRIPT="/usr/share/crossdesk/crossdesk-ip-sync.sh"
+CRON_FILE="/etc/crontabs/root"
+CRON_TAG="# openwrt-crossdesk-server"
 
 is_true() {
 	case "${1:-}" in
 		1|on|true|yes|enabled) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+verify_cert_key_pair() {
+	cert_file="$1"
+	key_file="$2"
+	[ -f "$cert_file" ] && [ -s "$cert_file" ] && [ -r "$cert_file" ] || return 1
+	[ -f "$key_file" ] && [ -s "$key_file" ] && [ -r "$key_file" ] || return 1
+	if command -v openssl >/dev/null 2>&1; then
+		cert_pub="$(openssl x509 -in "$cert_file" -noout -pubkey 2>/dev/null)" || return 1
+		key_pub="$(openssl pkey -in "$key_file" -pubout 2>/dev/null)" || return 1
+		[ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ] || return 1
+	fi
+	return 0
 }
 
 get_status() {
@@ -31,7 +46,7 @@ get_status() {
 	fi
 
 	external_ip=""
-	if [ -r "$STATE_IP_FILE" ]; then
+	if [ -f "$STATE_IP_FILE" ] && [ -r "$STATE_IP_FILE" ]; then
 		external_ip="$(tr -d ' \t\r\n' < "$STATE_IP_FILE" 2>/dev/null || true)"
 	fi
 
@@ -44,9 +59,22 @@ get_status() {
 		autostart=1
 	fi
 
+	data_dir="$(uci -q get crossdesk.main.data_dir 2>/dev/null || printf '/opt/crossdesk')"
 	server_port="$(uci -q get crossdesk.main.server_port 2>/dev/null || printf '9099')"
 	public_host="$(uci -q get crossdesk.main.public_host 2>/dev/null || true)"
 	cert_mode="$(uci -q get crossdesk.main.cert_mode 2>/dev/null || printf 'selfsigned')"
+	tls_cert="$(uci -q get crossdesk.main.tls_cert 2>/dev/null || true)"
+	tls_key="$(uci -q get crossdesk.main.tls_key 2>/dev/null || true)"
+	cron_ip_sync_interval="$(uci -q get crossdesk.main.cron_ip_sync_interval 2>/dev/null || printf '5')"
+	cron_cert_reload_val="$(uci -q get crossdesk.main.cron_cert_reload 2>/dev/null || printf '1')"
+	cron_cert_reload=0
+	is_true "$cron_cert_reload_val" && cron_cert_reload=1
+
+	cron_active=0
+	if [ -f "$CRON_FILE" ] && [ -r "$CRON_FILE" ] && grep -q -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null; then
+		cron_active=1
+	fi
+
 	coturn_en="$(uci -q get crossdesk.coturn.enabled 2>/dev/null || printf '1')"
 	coturn_enabled=0
 	is_true "$coturn_en" && coturn_enabled=1
@@ -59,6 +87,55 @@ get_status() {
 	admin_enabled=0
 	if [ -n "$admin_user" ] && [ -n "$admin_pass" ]; then
 		admin_enabled=1
+	fi
+
+	online_device_count=-1
+	online_pc_client_count=-1
+	online_mobile_client_count=-1
+	active_connection_count=-1
+	server_version=""
+
+	if [ "$server_running" -eq 1 ] && command -v curl >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+		stats_json="$(curl -fsSk --max-time 2 "https://127.0.0.1:${server_port:-9099}/stats" 2>/dev/null || true)"
+		if [ -n "$stats_json" ]; then
+			val="$(printf '%s' "$stats_json" | jsonfilter -e '@.online_device_count' 2>/dev/null || true)"
+			case "$val" in ''|*[!0-9]*) ;; *) online_device_count="$val" ;; esac
+			val="$(printf '%s' "$stats_json" | jsonfilter -e '@.online_pc_client_count' 2>/dev/null || true)"
+			case "$val" in ''|*[!0-9]*) ;; *) online_pc_client_count="$val" ;; esac
+			val="$(printf '%s' "$stats_json" | jsonfilter -e '@.online_mobile_client_count' 2>/dev/null || true)"
+			case "$val" in ''|*[!0-9]*) ;; *) online_mobile_client_count="$val" ;; esac
+			val="$(printf '%s' "$stats_json" | jsonfilter -e '@.active_connection_count' 2>/dev/null || true)"
+			case "$val" in ''|*[!0-9]*) ;; *) active_connection_count="$val" ;; esac
+			server_version="$(printf '%s' "$stats_json" | jsonfilter -e '@.server_version' 2>/dev/null || true)"
+		fi
+	fi
+
+	if [ "$cert_mode" = "custom" ]; then
+		active_cert="$tls_cert"
+		active_key="$tls_key"
+	else
+		active_cert="${data_dir}/certs/api.crossdesk.cn_bundle.crt"
+		active_key="${data_dir}/certs/api.crossdesk.cn.key"
+	fi
+	cert_exists=0
+	cert_valid=0
+	cert_key_match=0
+	cert_expiring_soon=0
+	cert_not_after=""
+	if [ -n "$active_cert" ] && [ -f "$active_cert" ] && [ -s "$active_cert" ] && [ -r "$active_cert" ]; then
+		cert_exists=1
+		if command -v openssl >/dev/null 2>&1; then
+			cert_not_after="$(openssl x509 -in "$active_cert" -noout -enddate 2>/dev/null | sed 's/^notAfter=//' || true)"
+			if openssl x509 -in "$active_cert" -checkend 0 -noout >/dev/null 2>&1; then
+				cert_valid=1
+				if ! openssl x509 -in "$active_cert" -checkend 2592000 -noout >/dev/null 2>&1; then
+					cert_expiring_soon=1
+				fi
+			fi
+		fi
+		if verify_cert_key_pair "$active_cert" "$active_key"; then
+			cert_key_match=1
+		fi
 	fi
 
 	json_init
@@ -76,6 +153,37 @@ get_status() {
 	json_add_string public_host "${public_host:-}"
 	json_add_string external_ip "${external_ip:-}"
 	json_add_string cert_mode "${cert_mode:-selfsigned}"
+	json_add_string cron_ip_sync_interval "${cron_ip_sync_interval:-5}"
+	json_add_boolean cron_cert_reload "$cron_cert_reload"
+	json_add_boolean cron_active "$cron_active"
+	json_add_int online_device_count "$online_device_count"
+	json_add_int online_pc_client_count "$online_pc_client_count"
+	json_add_int online_mobile_client_count "$online_mobile_client_count"
+	json_add_int active_connection_count "$active_connection_count"
+	json_add_string server_version "${server_version:-}"
+	json_add_boolean cert_exists "$cert_exists"
+	json_add_boolean cert_valid "$cert_valid"
+	json_add_boolean cert_key_match "$cert_key_match"
+	json_add_boolean cert_expiring_soon "$cert_expiring_soon"
+	json_add_string cert_not_after "${cert_not_after:-}"
+
+	json_add_array minigate_certs
+	if [ -d /etc/minigate/certs ]; then
+		for cert_dir in /etc/minigate/certs/*; do
+			[ -d "$cert_dir" ] || continue
+			mg_cert="${cert_dir}/fullchain.pem"
+			mg_key="${cert_dir}/key.pem"
+			if verify_cert_key_pair "$mg_cert" "$mg_key"; then
+				json_add_object ""
+				json_add_string name "$(basename "$cert_dir")"
+				json_add_string cert "$mg_cert"
+				json_add_string key "$mg_key"
+				json_close_object
+			fi
+		done
+	fi
+	json_close_array
+
 	json_dump
 }
 
@@ -94,7 +202,7 @@ case "${1:-}" in
 					ok=1
 				fi
 				external_ip=""
-				if [ -r "$STATE_IP_FILE" ]; then
+				if [ -f "$STATE_IP_FILE" ] && [ -r "$STATE_IP_FILE" ]; then
 					external_ip="$(tr -d ' \t\r\n' < "$STATE_IP_FILE" 2>/dev/null || true)"
 				fi
 				json_init

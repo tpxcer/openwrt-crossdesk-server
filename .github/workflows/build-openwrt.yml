@@ -1,4 +1,4 @@
-name: Build OpenWrt Packages (aarch64)
+name: Build OpenWrt Packages (aarch64 & x86_64)
 
 on:
   push:
@@ -11,6 +11,10 @@ on:
         description: "Upstream crossdesk-server tag (e.g. v1.1.42)"
         required: true
         default: "v1.1.42"
+      pkg_release:
+        description: "OpenWrt package release number (e.g. 2)"
+        required: true
+        default: "2"
       openwrt_apk_version:
         description: "OpenWrt version for .apk SDK (25.12.x)"
         required: true
@@ -38,20 +42,36 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.upstream_tag }}
+          INPUT_REL: ${{ inputs.pkg_release }}
           INPUT_APK_VER: ${{ inputs.openwrt_apk_version }}
           INPUT_IPK_VER: ${{ inputs.openwrt_ipk_version }}
           REF_NAME: ${{ github.ref_name }}
           REF_FULL: ${{ github.ref }}
         run: |
-          if [ -n "$INPUT_TAG" ]; then
+          if [[ "$REF_FULL" == refs/tags/v* ]]; then
+            if [[ "$REF_NAME" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)-r([0-9]+)$ ]]; then
+              TAG="${BASH_REMATCH[1]}"
+              REL="${BASH_REMATCH[2]}"
+            elif [[ "$REF_NAME" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              TAG="${BASH_REMATCH[1]}"
+              REL="1"
+            else
+              echo "ERROR: Invalid release tag '$REF_NAME' (expected vX.Y.Z or vX.Y.Z-rN)" >&2
+              exit 1
+            fi
+          elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
-          elif [[ "$REF_FULL" == refs/tags/v* ]]; then
-            TAG="${REF_NAME%%-openwrt*}"
+            REL="${INPUT_REL:-2}"
           else
             TAG="v1.1.42"
+            REL="2"
           fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "ERROR: Invalid upstream_tag '$TAG'" >&2
+            exit 1
+          fi
+          if ! [[ "$REL" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid pkg_release '$REL'" >&2
             exit 1
           fi
           APK_VER="${INPUT_APK_VER:-25.12.6}"
@@ -64,6 +84,7 @@ jobs:
           done
           echo "upstream_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "pkg_version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "pkg_release=${REL}" >> "$GITHUB_OUTPUT"
           echo "apk_sdk_version=${APK_VER}" >> "$GITHUB_OUTPUT"
           echo "ipk_sdk_version=${IPK_VER}" >> "$GITHUB_OUTPUT"
 
@@ -77,49 +98,76 @@ jobs:
     outputs:
       upstream_tag: ${{ steps.meta.outputs.upstream_tag }}
       pkg_version: ${{ steps.meta.outputs.pkg_version }}
+      pkg_release: ${{ steps.meta.outputs.pkg_release }}
       apk_sdk_version: ${{ steps.meta.outputs.apk_sdk_version }}
       ipk_sdk_version: ${{ steps.meta.outputs.ipk_sdk_version }}
 
   build-binary:
-    name: Build aarch64 musl binary
+    name: Build ${{ matrix.arch }} musl binary
     needs: lint
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: x86_64
+            runner: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Compile crossdesk_server in Alpine aarch64 container
+      - name: Compile crossdesk_server in Alpine ${{ matrix.arch }} container
         env:
           UPSTREAM_TAG: ${{ needs.lint.outputs.upstream_tag }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           chmod +x scripts/build-crossdesk-musl.sh
           docker run --rm \
             -v "$PWD:/work" \
             -w /work \
             -e UPSTREAM_TAG="$UPSTREAM_TAG" \
-            -e OUT_DIR=/work/dist/aarch64-musl \
+            -e TARGET_ARCH="$TARGET_ARCH" \
+            -e OUT_DIR="/work/dist/${TARGET_ARCH}-musl" \
             alpine:3.21 \
             /bin/sh /work/scripts/build-crossdesk-musl.sh
 
       - name: Upload compiled binary and admin web assets
         uses: actions/upload-artifact@v4
         with:
-          name: crossdesk-musl-aarch64
-          path: dist/aarch64-musl/
+          name: crossdesk-musl-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}-musl/
 
   package-openwrt:
-    name: Package OpenWrt (${{ matrix.format }})
+    name: Package ${{ matrix.arch }} (${{ matrix.format }})
     needs: [lint, build-binary]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - format: apk
+          - arch: aarch64
+            pkg_arch: aarch64_generic
+            sdk_target: rockchip/armv8
+            format: apk
             sdk_version: ${{ needs.lint.outputs.apk_sdk_version }}
-          - format: ipk
+          - arch: aarch64
+            pkg_arch: aarch64_generic
+            sdk_target: rockchip/armv8
+            format: ipk
+            sdk_version: ${{ needs.lint.outputs.ipk_sdk_version }}
+          - arch: x86_64
+            pkg_arch: x86_64
+            sdk_target: x86/64
+            format: apk
+            sdk_version: ${{ needs.lint.outputs.apk_sdk_version }}
+          - arch: x86_64
+            pkg_arch: x86_64
+            sdk_target: x86/64
+            format: ipk
             sdk_version: ${{ needs.lint.outputs.ipk_sdk_version }}
     steps:
       - name: Checkout repository
@@ -130,7 +178,7 @@ jobs:
       - name: Download compiled musl binary
         uses: actions/download-artifact@v4
         with:
-          name: crossdesk-musl-aarch64
+          name: crossdesk-musl-${{ matrix.arch }}
           path: prebuilt
 
       - name: Install host SDK build prerequisites
@@ -143,29 +191,32 @@ jobs:
       - name: Download, verify & extract OpenWrt SDK
         env:
           SDK_VER: ${{ matrix.sdk_version }}
+          SDK_TARGET: ${{ matrix.sdk_target }}
         run: |
-          SDK_DIR_URL="https://downloads.openwrt.org/releases/${SDK_VER}/targets/rockchip/armv8/"
+          SDK_DIR_URL="https://downloads.openwrt.org/releases/${SDK_VER}/targets/${SDK_TARGET}/"
           SDK_TAR="$(curl -fsSL "$SDK_DIR_URL" | grep -oE 'openwrt-sdk-[^"]+Linux-x86_64\.tar\.(zst|xz)' | head -n1)"
           test -n "$SDK_TAR"
           echo "Downloading ${SDK_DIR_URL}${SDK_TAR}"
           curl -fsSL "${SDK_DIR_URL}${SDK_TAR}" -o "/tmp/${SDK_TAR}"
-          if curl -fsSL "${SDK_DIR_URL}sha256sums" -o /tmp/sdk.sha256sums; then
-            EXPECTED="$(grep -F " *${SDK_TAR}" /tmp/sdk.sha256sums | awk '{print $1}' | head -n1)"
-            if [ -n "$EXPECTED" ]; then
-              ACTUAL="$(sha256sum "/tmp/${SDK_TAR}" | awk '{print $1}')"
-              if [ "$ACTUAL" != "$EXPECTED" ]; then
-                echo "ERROR: SDK sha256 mismatch: expected ${EXPECTED}, got ${ACTUAL}" >&2
-                exit 1
-              fi
-            fi
+          curl -fsSL "${SDK_DIR_URL}sha256sums" -o /tmp/sdk.sha256sums
+          EXPECTED="$(awk -v f="${SDK_TAR}" '$2 == f || $2 == "*"f {print $1; exit}' /tmp/sdk.sha256sums)"
+          if [ -z "$EXPECTED" ]; then
+            echo "ERROR: Could not find sha256sums entry for ${SDK_TAR}" >&2
+            exit 1
+          fi
+          ACTUAL="$(sha256sum "/tmp/${SDK_TAR}" | awk '{print $1}')"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "ERROR: SDK sha256 mismatch: expected ${EXPECTED}, got ${ACTUAL}" >&2
+            exit 1
           fi
           mkdir -p "$PWD/sdk"
           tar -xf "/tmp/${SDK_TAR}" -C "$PWD/sdk" --strip-components=1
           rm -f "/tmp/${SDK_TAR}" /tmp/sdk.sha256sums
 
-      - name: Update feeds & compile packages (${{ matrix.format }})
+      - name: Update feeds & compile packages (${{ matrix.arch }} / ${{ matrix.format }})
         env:
           PKG_VER: ${{ needs.lint.outputs.pkg_version }}
+          PKG_REL: ${{ needs.lint.outputs.pkg_release }}
         run: |
           cp -R package/crossdesk-server sdk/package/crossdesk-server
           cp -R package/luci-app-crossdesk-server sdk/package/luci-app-crossdesk-server
@@ -178,28 +229,46 @@ jobs:
           grep -q '^CONFIG_PACKAGE_luci-app-crossdesk-server=m$' .config
           make -j"$(nproc)" V=s package/crossdesk-server/compile \
             CROSSDESK_PKG_VERSION="${PKG_VER}" \
+            CROSSDESK_PKG_RELEASE="${PKG_REL}" \
             CROSSDESK_PREBUILT_BIN="$PWD/../prebuilt/crossdesk_server"
           make -j"$(nproc)" V=s package/luci-app-crossdesk-server/compile \
-            CROSSDESK_PKG_VERSION="${PKG_VER}"
+            CROSSDESK_PKG_VERSION="${PKG_VER}" \
+            CROSSDESK_PKG_RELEASE="${PKG_REL}"
 
-      - name: Collect ${{ matrix.format }} packages
+      - name: Collect ${{ matrix.arch }} (${{ matrix.format }}) packages
         env:
           PKG_FMT: ${{ matrix.format }}
+          PKG_ARCH: ${{ matrix.pkg_arch }}
+          PKG_VER: ${{ needs.lint.outputs.pkg_version }}
+          PKG_REL: ${{ needs.lint.outputs.pkg_release }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p out
-          find sdk/bin -type f \( -name "crossdesk-server*.${PKG_FMT}" -o -name "luci-app-crossdesk-server*.${PKG_FMT}" \) -exec cp -v {} out/ \;
+          CORE_FILE="$(find sdk/bin -type f -name "crossdesk-server*.${PKG_FMT}" | head -n1)"
+          LUCI_FILE="$(find sdk/bin -type f -name "luci-app-crossdesk-server*.${PKG_FMT}" | head -n1)"
+          test -n "$CORE_FILE"
+          test -n "$LUCI_FILE"
+          if [ "$PKG_FMT" = "apk" ]; then
+            cp -v "$CORE_FILE" "out/crossdesk-server-${PKG_VER}-r${PKG_REL}_${PKG_ARCH}.apk"
+            if [ "$TARGET_ARCH" = "aarch64" ]; then
+              cp -v "$LUCI_FILE" "out/luci-app-crossdesk-server-${PKG_VER}-r${PKG_REL}_all.apk"
+            fi
+          else
+            cp -v "$CORE_FILE" out/
+            if [ "$TARGET_ARCH" = "aarch64" ]; then
+              cp -v "$LUCI_FILE" out/
+            fi
+          fi
           ls -la out/
-          test -n "$(find out -maxdepth 1 -type f -name "crossdesk-server*.${PKG_FMT}" -print -quit)"
-          test -n "$(find out -maxdepth 1 -type f -name "luci-app-crossdesk-server*.${PKG_FMT}" -print -quit)"
 
-      - name: Upload OpenWrt ${{ matrix.format }} artifact
+      - name: Upload OpenWrt ${{ matrix.arch }} ${{ matrix.format }} artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openwrt-package-${{ matrix.format }}
+          name: openwrt-package-${{ matrix.arch }}-${{ matrix.format }}
           path: out/
 
   package-standalone-and-release:
-    name: Bundle standalone archive & release
+    name: Bundle standalone archives & release
     needs: [lint, build-binary, package-openwrt]
     runs-on: ubuntu-24.04
     permissions:
@@ -215,38 +284,46 @@ jobs:
         with:
           path: artifacts
 
-      - name: Create standalone tarball and SHA256SUMS
+      - name: Create standalone tarballs, install.sh, and SHA256SUMS
         env:
           TAG: ${{ needs.lint.outputs.upstream_tag }}
         run: |
           mkdir -p release-assets
-          STAGE="stage/crossdesk-server-${TAG}-openwrt-aarch64-standalone"
-          mkdir -p "${STAGE}/bin" "${STAGE}/share" "${STAGE}/etc" \
-            "${STAGE}/luci/menu.d" "${STAGE}/luci/acl.d" "${STAGE}/luci/rpcd" "${STAGE}/luci/view"
+          for arch in aarch64 x86_64; do
+            STAGE="stage/crossdesk-server-${TAG}-openwrt-${arch}-standalone"
+            mkdir -p "${STAGE}/bin" "${STAGE}/share" "${STAGE}/etc" \
+              "${STAGE}/luci/menu.d" "${STAGE}/luci/acl.d" "${STAGE}/luci/rpcd" "${STAGE}/luci/view"
 
-          cp artifacts/crossdesk-musl-aarch64/crossdesk_server "${STAGE}/bin/"
-          strip --strip-unneeded "${STAGE}/bin/crossdesk_server" || true
-          chmod 0755 "${STAGE}/bin/crossdesk_server"
-          cp -R artifacts/crossdesk-musl-aarch64/admin "${STAGE}/share/"
+            cp "artifacts/crossdesk-musl-${arch}/crossdesk_server" "${STAGE}/bin/"
+            if command -v "${arch}-linux-gnu-strip" >/dev/null 2>&1; then
+              "${arch}-linux-gnu-strip" --strip-unneeded "${STAGE}/bin/crossdesk_server" || true
+            elif [ "$arch" = "x86_64" ]; then
+              strip --strip-unneeded "${STAGE}/bin/crossdesk_server" || true
+            fi
+            chmod 0755 "${STAGE}/bin/crossdesk_server"
+            cp -R "artifacts/crossdesk-musl-${arch}/admin" "${STAGE}/share/"
 
-          cp package/crossdesk-server/files/generate-certs.sh "${STAGE}/share/"
-          cp package/crossdesk-server/files/crossdesk-ip-sync.sh "${STAGE}/share/"
-          cp package/crossdesk-server/files/crossdesk.config "${STAGE}/etc/"
-          cp package/crossdesk-server/files/crossdesk.init "${STAGE}/etc/"
-          cp package/crossdesk-server/files/crossdesk.hotplug "${STAGE}/etc/"
-          cp package/luci-app-crossdesk-server/root/usr/share/luci/menu.d/luci-app-crossdesk-server.json "${STAGE}/luci/menu.d/"
-          cp package/luci-app-crossdesk-server/root/usr/share/rpcd/acl.d/luci-app-crossdesk-server.json "${STAGE}/luci/acl.d/"
-          cp package/luci-app-crossdesk-server/root/usr/libexec/rpcd/luci.crossdesk "${STAGE}/luci/rpcd/"
-          cp package/luci-app-crossdesk-server/root/www/luci-static/resources/view/crossdesk-server.js "${STAGE}/luci/view/"
-          cp scripts/install-standalone.sh "${STAGE}/install.sh"
-          cp README.md "${STAGE}/README.md"
-          chmod 0755 "${STAGE}/install.sh" "${STAGE}/share/"*.sh "${STAGE}/etc/crossdesk.init" "${STAGE}/etc/crossdesk.hotplug" "${STAGE}/luci/rpcd/luci.crossdesk"
+            cp package/crossdesk-server/files/generate-certs.sh "${STAGE}/share/"
+            cp package/crossdesk-server/files/crossdesk-ip-sync.sh "${STAGE}/share/"
+            cp package/crossdesk-server/files/crossdesk.config "${STAGE}/etc/"
+            cp package/crossdesk-server/files/crossdesk.init "${STAGE}/etc/"
+            cp package/crossdesk-server/files/crossdesk.hotplug "${STAGE}/etc/"
+            cp package/luci-app-crossdesk-server/root/usr/share/luci/menu.d/luci-app-crossdesk-server.json "${STAGE}/luci/menu.d/"
+            cp package/luci-app-crossdesk-server/root/usr/share/rpcd/acl.d/luci-app-crossdesk-server.json "${STAGE}/luci/acl.d/"
+            cp package/luci-app-crossdesk-server/root/usr/libexec/rpcd/luci.crossdesk "${STAGE}/luci/rpcd/"
+            cp package/luci-app-crossdesk-server/root/www/luci-static/resources/view/crossdesk-server.js "${STAGE}/luci/view/"
+            cp scripts/install-standalone.sh "${STAGE}/install.sh"
+            cp README.md "${STAGE}/README.md"
+            chmod 0755 "${STAGE}/install.sh" "${STAGE}/share/"*.sh "${STAGE}/etc/crossdesk.init" "${STAGE}/etc/crossdesk.hotplug" "${STAGE}/luci/rpcd/luci.crossdesk"
 
-          tar -C stage -czf "release-assets/crossdesk-server-${TAG}-openwrt-aarch64-standalone.tar.gz" \
-            "crossdesk-server-${TAG}-openwrt-aarch64-standalone"
+            tar -C stage -czf "release-assets/crossdesk-server-${TAG}-openwrt-${arch}-standalone.tar.gz" \
+              "crossdesk-server-${TAG}-openwrt-${arch}-standalone"
+          done
 
+          cp install.sh release-assets/install.sh
+          chmod 0755 release-assets/install.sh
           find artifacts/openwrt-package-* -type f \( -name '*.ipk' -o -name '*.apk' \) -exec cp -v {} release-assets/ \;
-          (cd release-assets && sha256sum * > SHA256SUMS)
+          (cd release-assets && LC_ALL=C sha256sum -- * | sort -k2 > ../SHA256SUMS.tmp && mv -f ../SHA256SUMS.tmp SHA256SUMS)
           ls -la release-assets/
           cat release-assets/SHA256SUMS
 
@@ -257,7 +334,7 @@ jobs:
           path: release-assets/
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*

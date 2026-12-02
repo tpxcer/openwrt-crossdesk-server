@@ -3,7 +3,6 @@
 		"description": "Grant UCI and RPCD access for luci-app-crossdesk-server",
 		"read": {
 			"ubus": {
-				"service": [ "list" ],
 				"luci.crossdesk": [ "status" ]
 			},
 			"uci": [ "crossdesk" ]
