@@ -236,6 +236,9 @@ write_coturn_conf() {
 		fi
 
 		if [ "$deny_private_peers" -eq 1 ]; then
+			if turnserver_supports "--no-loopback-peers"; then
+				printf 'no-loopback-peers\n'
+			fi
 			cat <<'EOF'
 no-loopback-peers
 denied-peer-ip=0.0.0.0-0.255.255.255

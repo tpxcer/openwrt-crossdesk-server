@@ -17,6 +17,7 @@ package/crossdesk-server/files/crossdesk.init
 package/crossdesk-server/files/crossdesk.hotplug
 package/crossdesk-server/files/crossdesk-ip-sync.sh
 package/crossdesk-server/files/generate-certs.sh
+package/luci-app-crossdesk-server/root/usr/libexec/rpcd/luci.crossdesk
 scripts/install-standalone.sh
 "
 
@@ -24,6 +25,20 @@ ALL_SCRIPTS="$OPENWRT_SCRIPTS
 scripts/build-crossdesk-musl.sh
 tests/validate-scripts.sh
 "
+
+echo "==> Checking JSON and LuCI JS syntax..."
+if command -v python3 >/dev/null 2>&1; then
+	for jf in \
+		package/luci-app-crossdesk-server/root/usr/share/luci/menu.d/luci-app-crossdesk-server.json \
+		package/luci-app-crossdesk-server/root/usr/share/rpcd/acl.d/luci-app-crossdesk-server.json; do
+		python3 -m json.tool "${ROOT_DIR}/${jf}" >/dev/null
+		echo "  OK JSON: ${jf}"
+	done
+fi
+if command -v node >/dev/null 2>&1; then
+	node --check "${ROOT_DIR}/package/luci-app-crossdesk-server/root/www/luci-static/resources/view/crossdesk-server.js"
+	echo "  OK JS:   package/luci-app-crossdesk-server/root/www/luci-static/resources/view/crossdesk-server.js"
+fi
 
 echo "==> Checking POSIX shell syntax (sh -n)..."
 for rel in $ALL_SCRIPTS; do

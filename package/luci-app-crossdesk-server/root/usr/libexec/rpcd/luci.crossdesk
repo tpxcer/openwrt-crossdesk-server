@@ -1,0 +1,133 @@
+#!/bin/sh
+
+. /usr/share/libubox/jshn.sh
+
+STATE_IP_FILE="/var/run/crossdesk/external_ip"
+IP_SYNC_SCRIPT="/usr/share/crossdesk/crossdesk-ip-sync.sh"
+
+is_true() {
+	case "${1:-}" in
+		1|on|true|yes|enabled) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+get_status() {
+	svc_json="$(ubus call service list '{"name":"crossdesk"}' 2>/dev/null || true)"
+	server_running=0
+	server_pid=0
+	coturn_running=0
+	coturn_pid=0
+
+	if [ -n "$svc_json" ] && [ "$svc_json" != "{}" ] && command -v jsonfilter >/dev/null 2>&1; then
+		srv_r="$(printf '%s' "$svc_json" | jsonfilter -e '@.crossdesk.instances.server.running' 2>/dev/null || true)"
+		srv_p="$(printf '%s' "$svc_json" | jsonfilter -e '@.crossdesk.instances.server.pid' 2>/dev/null || true)"
+		turn_r="$(printf '%s' "$svc_json" | jsonfilter -e '@.crossdesk.instances.coturn.running' 2>/dev/null || true)"
+		turn_p="$(printf '%s' "$svc_json" | jsonfilter -e '@.crossdesk.instances.coturn.pid' 2>/dev/null || true)"
+		[ "$srv_r" = "true" ] && server_running=1
+		[ -n "$srv_p" ] && server_pid="$srv_p"
+		[ "$turn_r" = "true" ] && coturn_running=1
+		[ -n "$turn_p" ] && coturn_pid="$turn_p"
+	fi
+
+	external_ip=""
+	if [ -r "$STATE_IP_FILE" ]; then
+		external_ip="$(tr -d ' \t\r\n' < "$STATE_IP_FILE" 2>/dev/null || true)"
+	fi
+
+	enabled_val="$(uci -q get crossdesk.main.enabled 2>/dev/null || true)"
+	enabled_bool=0
+	is_true "$enabled_val" && enabled_bool=1
+
+	autostart=0
+	if [ -x /etc/init.d/crossdesk ] && /etc/init.d/crossdesk enabled >/dev/null 2>&1; then
+		autostart=1
+	fi
+
+	server_port="$(uci -q get crossdesk.main.server_port 2>/dev/null || printf '9099')"
+	public_host="$(uci -q get crossdesk.main.public_host 2>/dev/null || true)"
+	cert_mode="$(uci -q get crossdesk.main.cert_mode 2>/dev/null || printf 'selfsigned')"
+	coturn_en="$(uci -q get crossdesk.coturn.enabled 2>/dev/null || printf '1')"
+	coturn_enabled=0
+	is_true "$coturn_en" && coturn_enabled=1
+	coturn_port="$(uci -q get crossdesk.coturn.port 2>/dev/null || printf '3478')"
+	turnserver_installed=0
+	command -v turnserver >/dev/null 2>&1 && turnserver_installed=1
+
+	admin_user="$(uci -q get crossdesk.main.admin_username 2>/dev/null || true)"
+	admin_pass="$(uci -q get crossdesk.main.admin_password 2>/dev/null || true)"
+	admin_enabled=0
+	if [ -n "$admin_user" ] && [ -n "$admin_pass" ]; then
+		admin_enabled=1
+	fi
+
+	json_init
+	json_add_boolean enabled "$enabled_bool"
+	json_add_boolean autostart "$autostart"
+	json_add_boolean server_running "$server_running"
+	json_add_int server_pid "$server_pid"
+	json_add_boolean coturn_running "$coturn_running"
+	json_add_int coturn_pid "$coturn_pid"
+	json_add_boolean coturn_enabled "$coturn_enabled"
+	json_add_boolean turnserver_installed "$turnserver_installed"
+	json_add_boolean admin_enabled "$admin_enabled"
+	json_add_string server_port "${server_port:-9099}"
+	json_add_string coturn_port "${coturn_port:-3478}"
+	json_add_string public_host "${public_host:-}"
+	json_add_string external_ip "${external_ip:-}"
+	json_add_string cert_mode "${cert_mode:-selfsigned}"
+	json_dump
+}
+
+case "${1:-}" in
+	list)
+		printf '{"status":{},"sync_ip":{},"reload_certs":{},"restart":{}}\n'
+		;;
+	call)
+		case "${2:-}" in
+			status)
+				get_status
+				;;
+			sync_ip)
+				ok=0
+				if [ -x "$IP_SYNC_SCRIPT" ] && "$IP_SYNC_SCRIPT" --sync >/dev/null 2>&1; then
+					ok=1
+				fi
+				external_ip=""
+				if [ -r "$STATE_IP_FILE" ]; then
+					external_ip="$(tr -d ' \t\r\n' < "$STATE_IP_FILE" 2>/dev/null || true)"
+				fi
+				json_init
+				json_add_boolean ok "$ok"
+				json_add_string external_ip "${external_ip:-}"
+				json_dump
+				;;
+			reload_certs)
+				ok=0
+				if [ -x /etc/init.d/crossdesk ] && /etc/init.d/crossdesk reload_certs >/dev/null 2>&1; then
+					ok=1
+				fi
+				json_init
+				json_add_boolean ok "$ok"
+				json_dump
+				;;
+			restart)
+				ok=0
+				if [ -x /etc/init.d/crossdesk ]; then
+					(/etc/init.d/crossdesk restart >/dev/null 2>&1 &)
+					ok=1
+				fi
+				json_init
+				json_add_boolean ok "$ok"
+				json_dump
+				;;
+			*)
+				printf '{"error":"unknown method"}\n'
+				exit 1
+				;;
+		esac
+		;;
+	*)
+		exit 1
+		;;
+esac

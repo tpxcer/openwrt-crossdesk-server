@@ -108,6 +108,18 @@ install_files() {
 	cp "${BASE_DIR}/etc/crossdesk.hotplug" /etc/hotplug.d/iface/90-crossdesk
 	chmod 0755 /etc/hotplug.d/iface/90-crossdesk
 
+	if [ -d "${BASE_DIR}/luci" ] && [ -d /usr/share/luci/menu.d ]; then
+		mkdir -p /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/libexec/rpcd /www/luci-static/resources/view
+		cp "${BASE_DIR}/luci/menu.d/luci-app-crossdesk-server.json" /usr/share/luci/menu.d/
+		cp "${BASE_DIR}/luci/acl.d/luci-app-crossdesk-server.json" /usr/share/rpcd/acl.d/
+		cp "${BASE_DIR}/luci/rpcd/luci.crossdesk" /usr/libexec/rpcd/luci.crossdesk
+		chmod 0755 /usr/libexec/rpcd/luci.crossdesk
+		cp "${BASE_DIR}/luci/view/crossdesk-server.js" /www/luci-static/resources/view/
+		rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null || true
+		/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+		echo "Installed LuCI interface (Services -> CrossDesk)"
+	fi
+
 	if [ ! -f /etc/config/crossdesk ]; then
 		cp "${BASE_DIR}/etc/crossdesk.config" /etc/config/crossdesk
 		chmod 0600 /etc/config/crossdesk
@@ -139,8 +151,13 @@ uninstall_files() {
 
 	rm -f /usr/bin/crossdesk_server \
 		/etc/init.d/crossdesk \
-		/etc/hotplug.d/iface/90-crossdesk
-	rm -rf /usr/share/crossdesk /var/run/crossdesk
+		/etc/hotplug.d/iface/90-crossdesk \
+		/usr/share/luci/menu.d/luci-app-crossdesk-server.json \
+		/usr/share/rpcd/acl.d/luci-app-crossdesk-server.json \
+		/usr/libexec/rpcd/luci.crossdesk \
+		/www/luci-static/resources/view/crossdesk-server.js
+	rm -rf /usr/share/crossdesk /var/run/crossdesk /tmp/luci-indexcache* /tmp/luci-modulecache
+	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
 
 	if [ "$PURGE" -eq 1 ]; then
 		rm -f /etc/config/crossdesk

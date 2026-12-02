@@ -163,29 +163,34 @@ jobs:
           tar -xf "/tmp/${SDK_TAR}" -C "$PWD/sdk" --strip-components=1
           rm -f "/tmp/${SDK_TAR}" /tmp/sdk.sha256sums
 
-      - name: Update feeds & compile crossdesk-server (${{ matrix.format }})
+      - name: Update feeds & compile packages (${{ matrix.format }})
         env:
           PKG_VER: ${{ needs.lint.outputs.pkg_version }}
         run: |
           cp -R package/crossdesk-server sdk/package/crossdesk-server
+          cp -R package/luci-app-crossdesk-server sdk/package/luci-app-crossdesk-server
           cd sdk
           ./scripts/feeds update -a
-          ./scripts/feeds install ca-bundle openssl-util curl jsonfilter
-          printf 'CONFIG_ALL=n\nCONFIG_PACKAGE_crossdesk-server=m\n' > .config
+          ./scripts/feeds install ca-bundle openssl-util curl jsonfilter luci-base
+          printf 'CONFIG_ALL=n\nCONFIG_PACKAGE_crossdesk-server=m\nCONFIG_PACKAGE_luci-app-crossdesk-server=m\n' > .config
           make defconfig
           grep -q '^CONFIG_PACKAGE_crossdesk-server=m$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-crossdesk-server=m$' .config
           make -j"$(nproc)" V=s package/crossdesk-server/compile \
             CROSSDESK_PKG_VERSION="${PKG_VER}" \
             CROSSDESK_PREBUILT_BIN="$PWD/../prebuilt/crossdesk_server"
+          make -j"$(nproc)" V=s package/luci-app-crossdesk-server/compile \
+            CROSSDESK_PKG_VERSION="${PKG_VER}"
 
-      - name: Collect ${{ matrix.format }} package
+      - name: Collect ${{ matrix.format }} packages
         env:
           PKG_FMT: ${{ matrix.format }}
         run: |
           mkdir -p out
-          find sdk/bin -type f -name "crossdesk-server*.${PKG_FMT}" -exec cp -v {} out/ \;
+          find sdk/bin -type f \( -name "crossdesk-server*.${PKG_FMT}" -o -name "luci-app-crossdesk-server*.${PKG_FMT}" \) -exec cp -v {} out/ \;
           ls -la out/
-          test -n "$(find out -maxdepth 1 -type f -name "*.${PKG_FMT}" -print -quit)"
+          test -n "$(find out -maxdepth 1 -type f -name "crossdesk-server*.${PKG_FMT}" -print -quit)"
+          test -n "$(find out -maxdepth 1 -type f -name "luci-app-crossdesk-server*.${PKG_FMT}" -print -quit)"
 
       - name: Upload OpenWrt ${{ matrix.format }} artifact
         uses: actions/upload-artifact@v4
@@ -216,7 +221,8 @@ jobs:
         run: |
           mkdir -p release-assets
           STAGE="stage/crossdesk-server-${TAG}-openwrt-aarch64-standalone"
-          mkdir -p "${STAGE}/bin" "${STAGE}/share" "${STAGE}/etc"
+          mkdir -p "${STAGE}/bin" "${STAGE}/share" "${STAGE}/etc" \
+            "${STAGE}/luci/menu.d" "${STAGE}/luci/acl.d" "${STAGE}/luci/rpcd" "${STAGE}/luci/view"
 
           cp artifacts/crossdesk-musl-aarch64/crossdesk_server "${STAGE}/bin/"
           strip --strip-unneeded "${STAGE}/bin/crossdesk_server" || true
@@ -228,9 +234,13 @@ jobs:
           cp package/crossdesk-server/files/crossdesk.config "${STAGE}/etc/"
           cp package/crossdesk-server/files/crossdesk.init "${STAGE}/etc/"
           cp package/crossdesk-server/files/crossdesk.hotplug "${STAGE}/etc/"
+          cp package/luci-app-crossdesk-server/root/usr/share/luci/menu.d/luci-app-crossdesk-server.json "${STAGE}/luci/menu.d/"
+          cp package/luci-app-crossdesk-server/root/usr/share/rpcd/acl.d/luci-app-crossdesk-server.json "${STAGE}/luci/acl.d/"
+          cp package/luci-app-crossdesk-server/root/usr/libexec/rpcd/luci.crossdesk "${STAGE}/luci/rpcd/"
+          cp package/luci-app-crossdesk-server/root/www/luci-static/resources/view/crossdesk-server.js "${STAGE}/luci/view/"
           cp scripts/install-standalone.sh "${STAGE}/install.sh"
           cp README.md "${STAGE}/README.md"
-          chmod 0755 "${STAGE}/install.sh" "${STAGE}/share/"*.sh "${STAGE}/etc/crossdesk.init" "${STAGE}/etc/crossdesk.hotplug"
+          chmod 0755 "${STAGE}/install.sh" "${STAGE}/share/"*.sh "${STAGE}/etc/crossdesk.init" "${STAGE}/etc/crossdesk.hotplug" "${STAGE}/luci/rpcd/luci.crossdesk"
 
           tar -C stage -czf "release-assets/crossdesk-server-${TAG}-openwrt-aarch64-standalone.tar.gz" \
             "crossdesk-server-${TAG}-openwrt-aarch64-standalone"

@@ -77,8 +77,8 @@ openwrt-crossdesk-server/
 apk update
 apk add ca-bundle openssl-util coturn
 
-# 2. 安装本地 apk 包（若为无签名本地包需加 --allow-untrusted）
-apk add --allow-untrusted ./crossdesk-server-*.apk
+# 2. 安装本地 apk 包（包含核心服务与 LuCI 网页管理界面；若为无签名本地包需加 --allow-untrusted）
+apk add --allow-untrusted ./crossdesk-server-*.apk ./luci-app-crossdesk-server-*.apk
 ```
 
 ### 方式 B：OpenWrt 23.05 / 24.10（`opkg`）
@@ -86,8 +86,10 @@ apk add --allow-untrusted ./crossdesk-server-*.apk
 ```sh
 opkg update
 opkg install ca-bundle openssl-util coturn
-opkg install ./crossdesk-server_*_aarch64_generic.ipk
+opkg install ./crossdesk-server_*_aarch64_generic.ipk ./luci-app-crossdesk-server_*_all.ipk
 ```
+
+安装 `luci-app-crossdesk-server` 后，刷新路由器网页后台即可在左侧 **「服务 → CrossDesk 服务器」** 查看运行状态、同步公网 IP、管理证书和保存配置。
 
 ### 方式 C：独立部署压缩包（`standalone.tar.gz`）
 
