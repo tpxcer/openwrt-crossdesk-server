@@ -12,9 +12,9 @@ on:
         required: true
         default: "v1.1.42"
       pkg_release:
-        description: "OpenWrt package release number (e.g. 2)"
+        description: "OpenWrt package release number (e.g. 3)"
         required: true
-        default: "2"
+        default: "3"
       openwrt_apk_version:
         description: "OpenWrt version for .apk SDK (25.12.x)"
         required: true
@@ -61,10 +61,10 @@ jobs:
             fi
           elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
-            REL="${INPUT_REL:-2}"
+            REL="${INPUT_REL:-3}"
           else
             TAG="v1.1.42"
-            REL="2"
+            REL="3"
           fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "ERROR: Invalid upstream_tag '$TAG'" >&2

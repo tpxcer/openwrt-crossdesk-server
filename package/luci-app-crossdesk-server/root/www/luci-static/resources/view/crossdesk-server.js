@@ -12,6 +12,18 @@ var callCrossdeskStatus = rpc.declare({
 	expect: {}
 });
 
+var callCrossdeskDiagnose = rpc.declare({
+	object: 'luci.crossdesk',
+	method: 'diagnose',
+	expect: {}
+});
+
+var callCrossdeskGetRootCa = rpc.declare({
+	object: 'luci.crossdesk',
+	method: 'get_root_ca',
+	expect: {}
+});
+
 var callCrossdeskSyncIp = rpc.declare({
 	object: 'luci.crossdesk',
 	method: 'sync_ip',
@@ -30,6 +42,13 @@ var callCrossdeskRestart = rpc.declare({
 	expect: {}
 });
 
+var diagInFlight = false;
+
+/* Wrap dynamic strings as DOM Text nodes so LuCI E() never parses them via innerHTML. */
+function txt(s) {
+	return document.createTextNode(s == null ? '' : String(s));
+}
+
 function renderBadge(running, pid, extra) {
 	var text = running
 		? ('运行中' + (pid ? ' (PID ' + pid + ')' : '') + (extra ? ' · ' + extra : ''))
@@ -39,7 +58,26 @@ function renderBadge(running, pid, extra) {
 		'style': running
 			? 'background:#2ea44f;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
 			: 'background:#6e7781;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
-	}, text);
+	}, [ txt(text) ]);
+}
+
+function renderDiagStatusBadge(status) {
+	if (status === 'ok') {
+		return E('span', {
+			'class': 'label',
+			'style': 'background:#2ea44f;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
+		}, [ txt('正常') ]);
+	}
+	if (status === 'warn') {
+		return E('span', {
+			'class': 'label',
+			'style': 'background:#bf8700;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
+		}, [ txt('注意') ]);
+	}
+	return E('span', {
+		'class': 'label',
+		'style': 'background:#cf222e;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
+	}, [ txt('异常') ]);
 }
 
 function renderCertBadge(st) {
@@ -48,30 +86,36 @@ function renderCertBadge(st) {
 		return E('span', {
 			'class': 'label',
 			'style': 'background:#cf222e;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
-		}, modeLabel + ' · 证书文件缺失或不可读');
+		}, [ txt(modeLabel + ' · 证书文件缺失或不可读') ]);
 	}
 	if (st.cert_key_match === false) {
 		return E('span', {
 			'class': 'label',
 			'style': 'background:#cf222e;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
-		}, modeLabel + ' · 证书与私钥不匹配或无法读取私钥');
+		}, [ txt(modeLabel + ' · 证书与私钥不匹配或无法读取私钥') ]);
+	}
+	if (st.cert_not_yet_valid) {
+		return E('span', {
+			'class': 'label',
+			'style': 'background:#cf222e;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
+		}, [ txt(modeLabel + ' · 尚未生效') ]);
 	}
 	if (!st.cert_valid) {
 		return E('span', {
 			'class': 'label',
 			'style': 'background:#cf222e;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
-		}, modeLabel + ' · 已过期' + (st.cert_not_after ? ' (' + st.cert_not_after + ')' : ''));
+		}, [ txt(modeLabel + ' · 已过期' + (st.cert_not_after ? ' (' + st.cert_not_after + ')' : '')) ]);
 	}
 	if (st.cert_expiring_soon) {
 		return E('span', {
 			'class': 'label',
 			'style': 'background:#bf8700;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
-		}, modeLabel + ' · 即将到期 (' + (st.cert_not_after || '30 天内') + ')');
+		}, [ txt(modeLabel + ' · 即将到期 (' + (st.cert_not_after || '30 天内') + ')') ]);
 	}
 	return E('span', {
 		'class': 'label',
 		'style': 'background:#2ea44f;color:#fff;padding:2px 8px;border-radius:4px;font-weight:600;'
-	}, modeLabel + ' · 有效' + (st.cert_not_after ? ' (至 ' + st.cert_not_after + ')' : ''));
+	}, [ txt(modeLabel + ' · 有效' + (st.cert_not_after ? ' (至 ' + st.cert_not_after + ')' : '')) ]);
 }
 
 function fmtStat(v) {
@@ -82,9 +126,9 @@ function copyText(text) {
 	if (!text) return;
 	if (navigator.clipboard && navigator.clipboard.writeText) {
 		navigator.clipboard.writeText(text).then(function() {
-			ui.addNotification(null, E('p', '已复制：' + text), 'info');
+			ui.addNotification(null, E('p', {}, [ txt('已复制：' + text) ]), 'info');
 		}).catch(function() {
-			ui.addNotification(null, E('p', '自动复制失败，请手动复制：' + text), 'warning');
+			ui.addNotification(null, E('p', {}, [ txt('自动复制失败，请手动复制：' + text) ]), 'warning');
 		});
 		return;
 	}
@@ -102,10 +146,75 @@ function copyText(text) {
 	}
 	document.body.removeChild(ta);
 	if (copied) {
-		ui.addNotification(null, E('p', '已复制：' + text), 'info');
+		ui.addNotification(null, E('p', {}, [ txt('已复制：' + text) ]), 'info');
 	} else {
-		ui.addNotification(null, E('p', '浏览器拒绝写入剪贴板，请手动复制：' + text), 'warning');
+		ui.addNotification(null, E('p', {}, [ txt('浏览器拒绝写入剪贴板，请手动复制：' + text) ]), 'warning');
 	}
+}
+
+function downloadPemFile(filename, pem) {
+	var blob = new Blob([pem], { type: 'application/x-x509-ca-cert' });
+	var url = URL.createObjectURL(blob);
+	var a = document.createElement('a');
+	a.href = url;
+	a.download = filename || 'crossdesk-root-ca.crt';
+	a.style.display = 'none';
+	document.body.appendChild(a);
+	a.click();
+	document.body.removeChild(a);
+	setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+}
+
+function showDiagnoseModal(triggerBtn) {
+	if (diagInFlight) {
+		ui.addNotification(null, E('p', {}, [ txt('正在执行配置自检，请稍候完成...') ]), 'info');
+		return Promise.resolve();
+	}
+	diagInFlight = true;
+	if (triggerBtn) triggerBtn.disabled = true;
+
+	var modalBody = E('div', {}, [
+		E('p', { 'class': 'spinning' }, [ txt('正在执行全链路只读自检（含本地端口与探测），可能需要数秒，请稍候...') ])
+	]);
+	var closeBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button-neutral',
+		'click': function() { ui.hideModal(); }
+	}, [ txt(_('关闭')) ]);
+
+	ui.showModal(_('CrossDesk 一键配置自检'), [
+		modalBody,
+		E('div', { 'class': 'right', 'style': 'margin-top:12px;' }, [ closeBtn ])
+	]);
+
+	return callCrossdeskDiagnose().then(function(res) {
+		var checks = (res && Array.isArray(res.checks)) ? res.checks : [];
+		if (checks.length === 0) {
+			L.dom.content(modalBody, E('p', {}, [ txt(_('未返回自检结果，请检查 rpcd 状态。')) ]));
+			return;
+		}
+		var trs = checks.map(function(item) {
+			var detailNodes = [ E('div', {}, [ txt(item.detail || '') ]) ];
+			if (item.hint) {
+				detailNodes.push(E('div', { 'style': 'font-size:12px;opacity:0.8;margin-top:2px;' }, [
+					txt('建议：' + item.hint)
+				]));
+			}
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'style': 'width:26%;font-weight:600;' }, [ txt(item.name || item.id || '') ]),
+				E('td', { 'class': 'td left', 'style': 'width:12%;' }, [ renderDiagStatusBadge(item.status) ]),
+				E('td', { 'class': 'td left' }, detailNodes)
+			]);
+		});
+		L.dom.content(modalBody, E('table', { 'class': 'table' }, trs));
+	}).catch(function(err) {
+		L.dom.content(modalBody, E('p', { 'style': 'color:#cf222e;' }, [
+			txt(_('执行配置自检失败：') + (err && err.message ? err.message : String(err)))
+		]));
+	}).finally(function() {
+		diagInFlight = false;
+		if (triggerBtn) triggerBtn.disabled = false;
+	});
 }
 
 return view.extend({
@@ -122,30 +231,60 @@ return view.extend({
 		var clientHost = st.public_host || st.external_ip || '';
 		var webHost = clientHost || window.location.hostname;
 		var port = st.server_port || '9099';
-		var adminUrl = 'https://' + webHost + ':' + port + '/admin';
+		var urlHost = (webHost.indexOf(':') >= 0 && webHost.charAt(0) !== '[') ? ('[' + webHost + ']') : webHost;
+		var adminUrl = 'https://' + urlHost + ':' + port + '/admin';
 
 		var onlineNode;
 		if (st.server_running && typeof st.online_device_count === 'number' && st.online_device_count >= 0) {
 			onlineNode = E('span', {}, [
-				E('strong', {}, String(st.online_device_count) + ' 台在线'),
-				'（桌面 ' + fmtStat(st.online_pc_client_count) +
-				' / 移动 ' + fmtStat(st.online_mobile_client_count) +
-				' · 活跃会话 ' + fmtStat(st.active_connection_count) + '）',
-				st.server_version ? E('span', { 'style': 'margin-left:8px;opacity:0.75;' }, st.server_version) : ''
+				E('strong', {}, [ txt(String(st.online_device_count) + ' 台在线') ]),
+				txt('（桌面 ' + fmtStat(st.online_pc_client_count) +
+					' / 移动 ' + fmtStat(st.online_mobile_client_count) +
+					' · 活跃会话 ' + fmtStat(st.active_connection_count) + '）'),
+				st.server_version ? E('span', { 'style': 'margin-left:8px;opacity:0.75;' }, [ txt(st.server_version) ]) : txt('')
 			]);
 		} else {
-			onlineNode = E('span', { 'style': 'opacity:0.75;' }, st.server_running ? '暂未获取 /stats 统计' : '服务未运行');
+			onlineNode = E('span', { 'style': 'opacity:0.75;' }, [
+				txt(st.server_running ? '暂未获取 /stats 统计' : '服务未运行')
+			]);
 		}
+
+		var certChildren = [ renderCertBadge(st) ];
+		if (st.cert_mode === 'selfsigned' && st.root_ca_available) {
+			certChildren.push(E('button', {
+				'type': 'button',
+				'class': 'cbi-button cbi-button-neutral',
+				'style': 'margin-left:10px;padding:2px 8px;font-size:12px;',
+				'click': ui.createHandlerFn(this, function() {
+					return callCrossdeskGetRootCa().then(function(res) {
+						if (res && res.ok && res.pem) {
+							downloadPemFile(res.filename || 'crossdesk-root-ca.crt', res.pem);
+							ui.addNotification(null, E('p', {}, [ txt('已开始下载自签根证书（请导入到控制端和被控端受信任根证书）。') ]), 'info');
+						} else {
+							ui.addNotification(null, E('p', {}, [ txt((res && res.error) || '获取自签根证书失败') ]), 'warning');
+						}
+					});
+				})
+			}, [ txt(_('下载自签根证书 (.crt)')) ]));
+		}
+
+		var diagBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-action',
+			'style': 'margin-right:8px;',
+			'disabled': diagInFlight ? true : null,
+			'click': function() { return showDiagnoseModal(diagBtn); }
+		}, [ txt(_('一键配置自检')) ]);
 
 		var rows = [
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '25%' }, _('信令服务 (crossdesk_server)')),
+				E('td', { 'class': 'td left', 'width': '25%' }, [ txt(_('信令服务 (crossdesk_server)')) ]),
 				E('td', { 'class': 'td left' }, [
 					renderBadge(!!st.server_running, st.server_pid, '端口 ' + port + '/TCP')
 				])
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('TURN 中继 (coturn)')),
+				E('td', { 'class': 'td left' }, [ txt(_('TURN 中继 (coturn)')) ]),
 				E('td', { 'class': 'td left' }, [
 					renderBadge(
 						!!st.coturn_running,
@@ -157,85 +296,88 @@ return view.extend({
 				])
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('当前同步公网 IP / 域名')),
+				E('td', { 'class': 'td left' }, [ txt(_('当前同步公网 IP / 域名')) ]),
 				E('td', { 'class': 'td left' }, [
-					E('strong', {}, st.external_ip || '（尚未同步）'),
-					st.public_host ? E('span', { 'style': 'margin-left:10px;opacity:0.85;' }, '域名: ' + st.public_host) : '',
-					E('span', { 'style': 'margin-left:10px;opacity:0.75;' },
-						st.cron_active ? '· 定时托管已生效' : '· 定时托管未启用')
+					E('strong', {}, [ txt(st.external_ip || '（尚未同步）') ]),
+					st.public_host ? E('span', { 'style': 'margin-left:10px;opacity:0.85;' }, [ txt('域名: ' + st.public_host) ]) : txt(''),
+					E('span', { 'style': 'margin-left:10px;opacity:0.75;' }, [
+						txt(st.cron_active ? '· 定时托管已生效' : '· 定时托管未启用')
+					])
 				])
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('在线客户端统计')),
+				E('td', { 'class': 'td left' }, [ txt(_('在线客户端统计')) ]),
 				E('td', { 'class': 'td left' }, [ onlineNode ])
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('TLS 证书状态')),
-				E('td', { 'class': 'td left' }, [ renderCertBadge(st) ])
+				E('td', { 'class': 'td left' }, [ txt(_('TLS 证书状态')) ]),
+				E('td', { 'class': 'td left' }, certChildren)
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('客户端填写参数')),
+				E('td', { 'class': 'td left' }, [ txt(_('客户端填写参数')) ]),
 				E('td', { 'class': 'td left' }, [
 					clientHost ? E('span', {}, [
-						'服务器地址: ',
-						E('code', {}, clientHost),
-						'  端口: ',
-						E('code', {}, port),
-						' ',
+						txt('服务器地址: '),
+						E('code', {}, [ txt(clientHost) ]),
+						txt('  端口: '),
+						E('code', {}, [ txt(port) ]),
+						txt(' '),
 						E('button', {
 							'type': 'button',
 							'class': 'cbi-button cbi-button-neutral',
 							'style': 'margin-left:8px;padding:2px 8px;font-size:12px;',
 							'click': function() { copyText(clientHost); }
-						}, _('复制地址')),
-						E('div', { 'style': 'margin-top:4px;font-size:12px;opacity:0.78;' },
-							'桌面端：设置 → 常规 → 自建服务配置；手机端：设置 → 服务器（只填纯域名或 IP，不加 https://）。')
-					]) : E('span', { 'style': 'opacity:0.75;' }, '请先配置“对外公网域名 (DDNS)”或同步公网 IP。')
+						}, [ txt(_('复制地址')) ]),
+						E('div', { 'style': 'margin-top:4px;font-size:12px;opacity:0.78;' }, [
+							txt('桌面端：设置 → 常规 → 自建服务配置；手机端：设置 → 服务器（只填纯域名或 IP，不加 https://）。')
+						])
+					]) : E('span', { 'style': 'opacity:0.75;' }, [ txt('请先配置“对外公网域名 (DDNS)”或同步公网 IP。') ])
 				])
 			]),
 			E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left' }, _('快捷操作')),
+				E('td', { 'class': 'td left' }, [ txt(_('快捷操作')) ]),
 				E('td', { 'class': 'td left' }, [
+					diagBtn,
 					E('button', {
 						'type': 'button',
-						'class': 'cbi-button cbi-button-action',
+						'class': 'cbi-button cbi-button-neutral',
 						'style': 'margin-right:8px;',
 						'click': ui.createHandlerFn(this, function() {
 							return callCrossdeskSyncIp().then(function(res) {
-								ui.addNotification(null, E('p', res && res.ok
+								ui.addNotification(null, E('p', {}, [ txt(res && res.ok
 									? ('公网 IP 同步完成：' + (res.external_ip || '无变化'))
-									: '公网 IP 同步失败，请检查日志'), 'info');
+									: '公网 IP 同步失败，请检查日志') ]), 'info');
 							});
 						})
-					}, _('立即同步公网 IP')),
+					}, [ txt(_('立即同步公网 IP')) ]),
 					E('button', {
 						'type': 'button',
 						'class': 'cbi-button cbi-button-neutral',
 						'style': 'margin-right:8px;',
 						'click': ui.createHandlerFn(this, function() {
 							return callCrossdeskReloadCerts().then(function(res) {
-								ui.addNotification(null, E('p', res && res.ok
+								ui.addNotification(null, E('p', {}, [ txt(res && res.ok
 									? '已刷新 coturn 证书副本并发送重载信号'
-									: '刷新证书副本失败，请检查证书路径与配对（或确认 coturn 正在运行）'), 'info');
+									: '刷新证书副本失败，请检查证书路径与配对（或确认 coturn 正在运行）') ]), 'info');
 							});
 						})
-					}, _('刷新证书副本')),
+					}, [ txt(_('刷新证书副本')) ]),
 					E('button', {
 						'type': 'button',
 						'class': 'cbi-button cbi-button-apply',
 						'style': 'margin-right:8px;',
 						'click': ui.createHandlerFn(this, function() {
 							return callCrossdeskRestart().then(function() {
-								ui.addNotification(null, E('p', '已触发 CrossDesk 服务重启，请稍候查看状态'), 'info');
+								ui.addNotification(null, E('p', {}, [ txt('已触发 CrossDesk 服务重启，请稍候查看状态') ]), 'info');
 							});
 						})
-					}, _('重启服务')),
+					}, [ txt(_('重启服务')) ]),
 					st.admin_enabled ? E('a', {
 						'class': 'cbi-button cbi-button-link',
 						'href': adminUrl,
 						'target': '_blank',
 						'rel': 'noopener noreferrer'
-					}, _('打开 CrossDesk 管理后台')) : E('span', { 'style': 'opacity:0.75;' }, '（配置下方管理员账号密码后可打开 /admin）')
+					}, [ txt(_('打开 CrossDesk 管理后台')) ]) : E('span', { 'style': 'opacity:0.75;' }, [ txt('（配置下方管理员账号密码后可打开 /admin）') ])
 				])
 			])
 		];
@@ -263,7 +405,7 @@ return view.extend({
 		statusSection = m.section(form.NamedSection, 'status_panel', 'crossdesk', _('运行状态'));
 		statusSection.render = function() {
 			return E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('运行状态')),
+				E('h3', {}, [ txt(_('运行状态')) ]),
 				statusBox
 			]);
 		};
@@ -367,8 +509,8 @@ return view.extend({
 			o.renderWidget = function() {
 				var items = mgCerts.map(function(item) {
 					return E('div', { 'style': 'margin-bottom:6px;' }, [
-						E('strong', {}, item.name + '：'),
-						E('code', { 'style': 'margin-right:8px;' }, item.cert),
+						E('strong', {}, [ txt(item.name + '：') ]),
+						E('code', { 'style': 'margin-right:8px;' }, [ txt(item.cert) ]),
 						E('button', {
 							'type': 'button',
 							'class': 'cbi-button cbi-button-action',
@@ -381,16 +523,16 @@ return view.extend({
 								var certEl = certOpt && certOpt.getUIElement('main');
 								var keyEl = keyOpt && keyOpt.getUIElement('main');
 								if (!modeEl || !certEl || !keyEl) {
-									ui.addNotification(null, E('p', '未能定位证书配置表单控件，请手动填写下方路径。'), 'warning');
+									ui.addNotification(null, E('p', {}, [ txt('未能定位证书配置表单控件，请手动填写下方路径。') ]), 'warning');
 									return;
 								}
 								modeEl.setValue('custom');
 								certEl.setValue(item.cert);
 								keyEl.setValue(item.key);
 								mainSection.checkDepends();
-								ui.addNotification(null, E('p', '已填入 MiniGate 证书路径（' + item.name + '），请点击底部“保存并应用”生效。'), 'info');
+								ui.addNotification(null, E('p', {}, [ txt('已填入 MiniGate 证书路径（' + item.name + '），请点击底部“保存并应用”生效。') ]), 'info');
 							}
-						}, _('一键填入下方配置'))
+						}, [ txt(_('一键填入下方配置')) ])
 					]);
 				});
 				return E('div', {

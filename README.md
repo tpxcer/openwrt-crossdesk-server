@@ -22,10 +22,10 @@ curl -fsSL https://raw.githubusercontent.com/tpxcer/openwrt-crossdesk-server/mai
 wget -qO /tmp/crossdesk-install.sh https://raw.githubusercontent.com/tpxcer/openwrt-crossdesk-server/main/install.sh && sh /tmp/crossdesk-install.sh; rm -f /tmp/crossdesk-install.sh
 ```
 
-也可从 [Releases](https://github.com/tpxcer/openwrt-crossdesk-server/releases) 下载 `install.sh` 与 `SHA256SUMS`，核对后执行（示例版本为 `v1.1.42-r2`）：
+也可从 [Releases](https://github.com/tpxcer/openwrt-crossdesk-server/releases) 下载 `install.sh` 与 `SHA256SUMS`，核对后执行（示例版本为 `v1.1.42-r3`）：
 
 ```sh
-grep -E '(\*| )install\.sh$' SHA256SUMS | sha256sum -c - && sh install.sh --version v1.1.42-r2
+grep -E '(\*| )install\.sh$' SHA256SUMS | sha256sum -c - && sh install.sh --version v1.1.42-r3
 ```
 
 > 若从 Releases 下载了完整安装包目录，可附加 `--local-dir .` 从当前目录离线安装并校验全部本地文件（不可与 `--version` 同用）。
@@ -37,7 +37,7 @@ grep -E '(\*| )install\.sh$' SHA256SUMS | sha256sum -c - && sh install.sh --vers
 curl -fsSL https://raw.githubusercontent.com/tpxcer/openwrt-crossdesk-server/main/install.sh -o /tmp/crossdesk-install.sh && sh /tmp/crossdesk-install.sh; rm -f /tmp/crossdesk-install.sh
 
 # 指定版本或使用独立部署包（系统源完全不可用时推荐，仍需 OpenWrt UCI/procd 与 openssl）
-sh install.sh --version v1.1.42-r2 --method standalone
+sh install.sh --version v1.1.42-r3 --method standalone
 
 # 安全卸载（保留自定义配置与数据库） / 彻底卸载（含删除配置与 CrossDesk 数据）
 sh install.sh --uninstall
@@ -82,6 +82,7 @@ sh install.sh --uninstall --purge
 3. **动态公网 IP 不断连同步**：支持 `iface`（主路由 WAN 接口）、`dns`（通过 DoH 查询 DDNS 域名，**旁路由开代理强烈推荐**）、`http` 与 `static` 四种模式，且公网 IP 变更时仅平滑重载 `coturn`，信令不掉线。
 4. **内置定时任务托管**：无需手动写 `crontab`，开启后自动在 `/etc/crontabs/root` 维护每 5 分钟同步公网 IP 与每日 `03:20` 热重载证书。
 5. **安全加固与防火墙**：`coturn` 以 `turnserver` 低权限运行，默认通过 `denied-peer-ip` 禁止将中继流量转发回局域网/回环网段（防 SSRF）；并通过 `procd` 原生注册 `fw4`/`fw3` 放行规则。
+6. **LuCI 一键自检与根证书下载**：管理页面支持一键跑 7 项全链路只读诊断（信令、TURN 监听、证书配对/到期、公网 IP 同步、域名外网可达、定时任务、防火墙）；使用自签模式时可直接在网页点击 **下载自签根证书 (.crt)**。
 
 ---
 
@@ -149,7 +150,7 @@ sh install.sh --uninstall --purge
 ### 场景 C：没有域名，仅用自签证书（适合纯 IP 或内网测试）
 
 1. **TLS 证书模式** 保持默认 `selfsigned`；若无域名，**固定 / 回退公网 IPv4** 填当前公网 IP（或内网直连 IP），**自签证书附加 SAN IP** 可填路由器局域网 IP。
-2. 首次启动会自动在 `/opt/crossdesk/certs/` 生成根证书 `api.crossdesk.cn_root.crt` 与服务器证书。
+2. 首次启动会自动在 `/opt/crossdesk/certs/` 生成根证书 `api.crossdesk.cn_root.crt` 与服务器证书。在 LuCI **服务 → CrossDesk 服务器**「TLS 证书状态」栏可直接点击 **下载自签根证书 (.crt)** 获取该文件（无需 SSH 拷贝）。
 3. **客户端必须导入根证书**，否则 TLS 握手会拒绝连接：
    - **Windows**：双击 `api.crossdesk.cn_root.crt` → 安装到「本地计算机 → 受信任的根证书颁发机构」。
    - **macOS**：导入「钥匙串访问 → 系统」，双击证书将「使用此证书时」设为 **始终信任**。
@@ -189,7 +190,7 @@ sh install.sh --uninstall --purge
 | **外网信号能连上，但远控画面一直黑屏或卡连接** | 主路由缺少 `3478` 或 `50000-60000/udp` 转发，或 `coturn` 拿到错误公网 IP | 检查主路由端口转发；在 LuCI 看「当前同步公网 IP」是否与家宽真实公网 IP 一致（开代理的旁路由请用 `dns` 模式） |
 | **连接提示 TLS 证书校验失败** | 客户端填了 `https://` 前缀、域名与证书不匹配，或 `selfsigned` 模式未导根证书 | 客户端地址栏只填纯域名；改用 MiniGate 通配符证书最省心 |
 | **系统自带软件源失效导致 `apk add` 报错** | 部分定制固件的软件源指向了错误架构 | 本仓库的一键安装脚本会优先检查本地离线依赖；如缺少基础依赖（如 `coturn`），请临时指定与本机型号一致的官方源或使用 `--method standalone` |
-| **查看实时状态与日志** | 需要核对进程、端口与连接事件 | 在 LuCI 查看运行状态卡片，或 SSH 运行 `/etc/init.d/crossdesk status`、`netstat -tulnp \| grep -E '9099\|3478'` 与 `/opt/crossdesk/log/` |
+| **查看实时状态与一键排障** | 需要核对进程、端口与连通性 | 在 LuCI 点击 **一键配置自检** 完成 7 项只读诊断，或 SSH 运行 `/etc/init.d/crossdesk status`、`netstat -tulnp \| grep -E '9099\|3478'` 与 `/opt/crossdesk/log/` |
 
 ---
 

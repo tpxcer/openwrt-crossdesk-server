@@ -159,6 +159,9 @@ resolve_external_ip() {
 		printf '%s' "$resolved"
 		return 0
 	fi
+	if [ "${CROSSDESK_NO_FALLBACK:-0}" -eq 1 ]; then
+		return 1
+	fi
 	if is_ipv4 "$fallback_ip"; then
 		printf '%s' "$fallback_ip"
 		return 0

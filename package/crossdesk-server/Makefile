@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=crossdesk-server
 PKG_VERSION:=$(if $(CROSSDESK_PKG_VERSION),$(CROSSDESK_PKG_VERSION),1.1.42)
-PKG_RELEASE:=$(if $(CROSSDESK_PKG_RELEASE),$(CROSSDESK_PKG_RELEASE),2)
+PKG_RELEASE:=$(if $(CROSSDESK_PKG_RELEASE),$(CROSSDESK_PKG_RELEASE),3)
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/kunkundi/crossdesk-server/tar.gz/v$(PKG_VERSION)?

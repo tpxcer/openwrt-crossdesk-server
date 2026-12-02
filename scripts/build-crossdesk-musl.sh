@@ -190,6 +190,7 @@ if readelf -d "${OUT_DIR}/crossdesk_server" | grep -qF "${ALPINE_LIBC_SONAME}"; 
 	patchelf --replace-needed "${ALPINE_LIBC_SONAME}" libc.so "${OUT_DIR}/crossdesk_server"
 fi
 
+strip --strip-unneeded "${OUT_DIR}/crossdesk_server"
 chmod 0755 "${OUT_DIR}/crossdesk_server"
 
 rm -rf "${OUT_DIR}/admin"
@@ -225,5 +226,19 @@ for lib in $NEEDED; do
 			;;
 	esac
 done
+
+echo "==> Running stripped musl runtime smoke test (${TARGET_ARCH})..."
+SMOKE_DIR="${WORK_DIR}/smoke"
+mkdir -p "${SMOKE_DIR}/db" "${SMOKE_DIR}/certs" "${SMOKE_DIR}/log"
+SMOKE_OUT="$(CROSSDESK_DATA_DIR="$SMOKE_DIR" CROSSDESK_LOG_DIR="${SMOKE_DIR}/log" "${OUT_DIR}/crossdesk_server" invalid_port 2>&1 || true)"
+printf '%s\n' "$SMOKE_OUT"
+case "$SMOKE_OUT" in
+	*"Invalid port"*) ;;
+	*)
+		echo "ERROR: Stripped binary smoke test failed for ${TARGET_ARCH}" >&2
+		exit 1
+		;;
+esac
+rm -rf "$SMOKE_DIR"
 
 echo "==> Build & verification succeeded: ${OUT_DIR}/crossdesk_server"
